@@ -1,0 +1,100 @@
+clc;
+clear;
+filename = "/File Path/Lab4.xlsx";
+sheetIndex = 1;   % only Steady sheet left in file
+sigmaLevel = 3;      % 2 for two-sigma
+maxPerColumn = 5;    % maximum outliers removed from each column
+OutlierSummary = table();
+fprintf('\n====================================\n');
+fprintf('Processing sheet index: %d\n', sheetIndex);
+fprintf('====================================\n');
+%% Read only the steady-state numeric block
+rawData = readmatrix(filename, "Sheet", sheetIndex, "Range", "A4:M277");
+fprintf('Imported matrix size: %d rows x %d columns\n', size(rawData,1), size(rawData,2));
+% Show first few rows for debugging
+disp('First 5 imported rows:')
+disp(rawData(1:5,:))
+if size(rawData,2) ~= 13
+    error('Expected 13 columns from A4:M277, but imported %d columns.', size(rawData,2));
+end
+%% Keep only rows where first column is numeric
+validRows = ~isnan(rawData(:,1));
+rawData = rawData(validRows,:);
+fprintf('Rows remaining after removing blank rows: %d\n', size(rawData,1));
+if size(rawData,1) < 3
+    error('Less than 3 valid numeric rows were imported. Check the file, range, or sheet index.');
+end
+%% Convert to table
+Data = array2table(rawData, "VariableNames", ...
+    ["Time_sec","BoilerTemp_C","TurbineInTemp_C","TurbineExTemp_C", ...
+     "BoilerPres_psig","TurbineInPres_psig","TurbineExPres_psig", ...
+     "FuelFlow_Lmin","Generator_RPM","Voltage_V","Current_A", ...
+     "Power_W","SS_Time"]);
+% Add original Excel row numbers
+excelRows = (4:277)';
+excelRows = excelRows(validRows);
+Data.ExcelRow = excelRows;
+Data = movevars(Data, "ExcelRow", "Before", 1);
+fprintf('Usable data rows: %d\n', height(Data));
+%% Columns to test for outliers
+columnNames = ["BoilerTemp_C","TurbineInTemp_C","TurbineExTemp_C", ...
+               "BoilerPres_psig","TurbineInPres_psig","TurbineExPres_psig", ...
+               "FuelFlow_Lmin","Generator_RPM","Voltage_V","Current_A","Power_W"];
+CleanData = Data;
+%% Outlier check
+for c = 1:length(columnNames)
+    currentCol = columnNames(c);
+    fprintf('\nChecking column: %s\n', currentCol);
+    removalCount = 0;
+    while removalCount < maxPerColumn
+        X = CleanData.(currentCol);
+        if length(X) < 3
+            fprintf('Too few data points left in %s to continue.\n', currentCol);
+            break;
+        end
+        Xbar = mean(X);
+        S = std(X);
+        UpperLimit = Xbar + sigmaLevel * S;
+        LowerLimit = Xbar - sigmaLevel * S;
+        outlierMask = (X > UpperLimit) | (X < LowerLimit);
+        if ~any(outlierMask)
+            fprintf('No outlier found in %s on this pass.\n', currentCol);
+            break;
+        end
+        deviation = abs(X - Xbar);
+        deviation(~outlierMask) = -inf;
+        [~, idxDelete] = max(deviation);
+        deletedRecord = CleanData(idxDelete, :);
+        fprintf('Deleted outlier from %-20s | Excel Row = %d | SS Time = %.0f | Value = %.4f\n', ...
+            currentCol, deletedRecord.ExcelRow, deletedRecord.SS_Time, deletedRecord.(currentCol));
+        deletedRecord.TestedColumn = string(currentCol);
+        deletedRecord.MeanAtDeletion = Xbar;
+        deletedRecord.StdAtDeletion = S;
+        deletedRecord.LowerLimit = LowerLimit;
+        deletedRecord.UpperLimit = UpperLimit;
+        deletedRecord = movevars(deletedRecord, "TestedColumn", "After", "ExcelRow");
+        deletedRecord = movevars(deletedRecord, ...
+            ["MeanAtDeletion","StdAtDeletion","LowerLimit","UpperLimit"], ...
+            "After", "TestedColumn");
+        OutlierSummary = [OutlierSummary; deletedRecord];
+        CleanData(idxDelete,:) = [];
+        removalCount = removalCount + 1;
+    end
+end
+%% Add numbering column
+if ~isempty(OutlierSummary)
+    OutlierSummary = addvars(OutlierSummary, (1:height(OutlierSummary))', ...
+        'Before', "ExcelRow", 'NewVariableNames', "Number");
+end
+disp(' ')
+disp('Final Outlier Summary Table:')
+disp(OutlierSummary)
+%% Save files
+if ~isempty(OutlierSummary)
+    writetable(OutlierSummary, "OutlierResultsQ4.xlsx");
+    fprintf('\nOutlier summary saved as: OutlierResultsQ4.xlsx\n');
+else
+    fprintf('\nNo outliers were found.\n');
+end
+writetable(CleanData, "SteadyData_Cleaned.xlsx");
+fprintf('Cleaned steady-state data saved as: SteadyData_Cleaned.xlsx\n');
